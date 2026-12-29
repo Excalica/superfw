@@ -110,6 +110,12 @@ Save games are stored in the cart's SRAM and preserved by the cart battery
 will write the savegame to the SD card to preserve it and allow loading
 another save game.
 
+The save is written to a temporary file first (.superfw/save-journal.tmp), and
+then to the save file of the game, so the card has a complete save all the
+time. If the power fails in between, the next boot finishes the job. No other
+save file is modified. Backups (GAME.1.sav and so on) are only made if they are
+enabled or requested in the in-game menu.
+
 When using the in-game menu, you might enter the menu and select any of the
 saving options, which will write the save to the SD card. This is a good
 way to save your games if you prefer to manually handle save files (ie.
@@ -132,6 +138,7 @@ The following files are usually created:
  - .superfw/ui-settings.txt: UI settings, loaded on startup.
  - .superfw/recent.txt: Recently played ROMs, in order.
  - .superfw/pending-save.txt: SRAM save information (temp file).
+ - .superfw/save-journal.tmp: Copy of the save being written (temp file).
  - .superfw/pending-sram-test.txt: SRAM test flag (temp file).
 
 Other noteworthy paths:
