@@ -36,6 +36,13 @@
 #define NDS_SWIDTH    256
 #define NDS_SHEIGHT   192
 
+#define BOOT_LOGO_W   (32*4)            /* Logo (31 columns, plus a blank one) */
+#ifdef BUNDLE_SATORU
+  #define BOOT_LOGO_H   (7*4 + 8 + 5*2) /* Logo, gap and edition name */
+#else
+  #define BOOT_LOGO_H   (7*4)
+#endif
+
 #define NDS_WRAM_MIRROR  0x06000000     /* Temp WRAM storage area (using VRAM-D) */
 #define BOOTMIRROR_ADDR  0x023FEC00     /* Bootloader relocation (NDS mode) */
 #define BOOTMIRROR_ITCM  0x00000000     /* Bootloader relocation for the ARM9 */
@@ -164,8 +171,11 @@ entry_point:
   .word 0                      @ 32 bit firmware file size (patched)
   .ascii FW_FLAVOUR; .balign 4 @ Device variant
   .ascii "WRLD"                @ Firmware variant (no variants atm.)
-  .word 0                      @ Unused
-  .word 0                      @ Unused
+  #ifdef BUNDLE_SATORU
+  .ascii "SATORU\0\0"          @ Edition
+  #else
+  .word 0, 0                   @ Unused
+  #endif
   .fill 16, 1, 0               @ 16 byte hash (patched)
   .asciz "SUPERFW~DAVIDGF"     @ Name/author
 
@@ -279,33 +289,10 @@ _main_end:
   mov r1, $0x05000000
   ldm r0, {r2-r3}
   stm r1, {r2-r3}
-  @ Render the logo, scaled by 4 byte-word.
-  adr r0, boot_logo
-  ldr r1, =(0x06000000 + (GBA_SWIDTH-31*4)/2 + ((GBA_SHEIGHT-7*4)/2) * GBA_SWIDTH)
-  mov r3, $7
-  1:
-    mov r2, $16
-    2:
-      ldrb r4, [r0], #1    @ Copy to 4 columns
-      mov r5, r4, lsr #4
-      orr r5, r5, lsl #8
-      orr r5, r5, lsl #16
-      str r5, [r1, #720]   @ Copy to four rows
-      str r5, [r1, #480]
-      str r5, [r1, #240]
-      str r5, [r1], #4
-      and r5, r4, $0xF
-      orr r5, r5, lsl #8
-      orr r5, r5, lsl #16
-      str r5, [r1, #720]   @ Copy to four rows
-      str r5, [r1, #480]
-      str r5, [r1, #240]
-      str r5, [r1], #4
-      subs r2, $1
-      bne 2b
-    add r1, $(GBA_SWIDTH-32*4 + GBA_SWIDTH*3)
-    subs r3, $1
-    bne 1b
+  @ Render the logo
+  ldr r1, =(0x06000000 + (GBA_SWIDTH-BOOT_LOGO_W)/2 + ((GBA_SHEIGHT-BOOT_LOGO_H)/2) * GBA_SWIDTH)
+  mov r2, $GBA_SWIDTH
+  bl draw_boot_logo
 
   @ Setup BG2 regs, ensure it has some sensible state
   ldr r0, =REG_BG2CNT
@@ -384,6 +371,60 @@ _main_end:
   strb r1, [r0, #-6]   @ Flag stored at 0x03007FFA
   swi 0x0              @ Reset to RAM
 
+@ Draws the logo (and the edition name below it) on any 8 bit bitmap mode.
+@ r1: screen address for the top left corner (word aligned)
+@ r2: bytes per screen line
+draw_boot_logo:
+  @ Render the logo, scaled by 4.
+  adr r0, boot_logo
+  add r3, r2, r2, lsl #1       @ Three lines
+  mov r4, $7
+  1:
+    mov r5, $32
+    2:
+      tst r5, $1               @ Two pixels per byte, high nibble first
+      ldreqb r6, [r0], #1
+      moveq r7, r6, lsr #4
+      andne r7, r6, $0xF
+      orr r7, r7, lsl #8       @ Copy to 4 columns
+      orr r7, r7, lsl #16
+      str r7, [r1, r3]         @ Copy to four rows
+      str r7, [r1, r2, lsl #1]
+      str r7, [r1, r2]
+      str r7, [r1], #4
+      subs r5, $1
+      bne 2b
+    sub r1, $BOOT_LOGO_W
+    add r1, r2, lsl #2
+    subs r4, $1
+    bne 1b
+
+  #ifdef BUNDLE_SATORU
+  @ Render the edition name, scaled by 2. Each word has its own color.
+  add r1, r2, lsl #3           @ Leave an 8 line gap
+  mov r4, $(5*2)
+  1:
+    ldr r5, [r0], #4
+    tst r4, $1
+    moveq r6, $3               @ First word is black, second one is red
+    movne r6, $2
+    orr r6, r6, lsl #8
+    mov r7, $32
+    2:
+      movs r5, r5, lsl #1      @ One bit per pixel, MSB first
+      strcsh r6, [r1, r2]
+      strcsh r6, [r1]
+      add r1, $2
+      subs r7, $1
+      bne 2b
+    tst r4, $1                 @ Next line after every second word
+    subne r1, $BOOT_LOGO_W
+    addne r1, r2, lsl #1
+    subs r4, $1
+    bne 1b
+  #endif
+  bx lr
+
 boot_logo:
   .byte 0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x22,0x22,0x22,0x22,0x22,0x20
   .byte 0x33,0x11,0x31,0x31,0x31,0x13,0x31,0x13,0x11,0x33,0x21,0x11,0x21,0x22,0x21,0x20
@@ -393,6 +434,15 @@ boot_logo:
   .byte 0x31,0x13,0x33,0x11,0x31,0x33,0x31,0x13,0x13,0x13,0x21,0x22,0x22,0x12,0x12,0x20
   .byte 0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x33,0x22,0x22,0x22,0x22,0x22,0x20
   .balign 4
+
+  #ifdef BUNDLE_SATORU
+  @ Edition name ("SATORU" and "EDITION"), must follow the logo.
+  .word 0b01100010001110011100110001010000, 0b11100110001001110010011100100100
+  .word 0b10000101000100010100101001010000, 0b10000101001000100010010100110100
+  .word 0b11100111000100010100110001010000, 0b11000101001000100010010100101100
+  .word 0b00100101000100010100101001010000, 0b10000101001000100010010100100100
+  .word 0b11000101000100011100101001110000, 0b11100110001000100010011100100100
+  #endif
 
 boot_logo_pal:
   .hword 0xffff,0x7fff,0x0013,0x0000
@@ -610,32 +660,9 @@ arm9_bootaddr_itcm:
   ldm r0, {r2-r3}
   stm r1, {r2-r3}
   @ Draw logo
-  adr r0, boot_logo
-  ldr r1, =(0x06000000 + (NDS_SWIDTH-31*4)/2 + ((NDS_SHEIGHT-7*4)/2) * NDS_SWIDTH)
-  mov r3, $7
-  1:
-    mov r2, $16
-    2:
-      ldrb r4, [r0], #1    @ Copy to 4 columns
-      mov r5, r4, lsr #4
-      orr r5, r5, lsl #8
-      orr r5, r5, lsl #16
-      str r5, [r1, #768]   @ Copy to four rows
-      str r5, [r1, #512]
-      str r5, [r1, #256]
-      str r5, [r1], #4
-      and r5, r4, $0xF
-      orr r5, r5, lsl #8
-      orr r5, r5, lsl #16
-      str r5, [r1, #768]   @ Copy to four rows
-      str r5, [r1, #512]
-      str r5, [r1, #256]
-      str r5, [r1], #4
-      subs r2, $1
-      bne 2b
-    add r1, $(NDS_SWIDTH-32*4 + NDS_SWIDTH*3)
-    subs r3, $1
-    bne 1b
+  ldr r1, =(0x06000000 + (NDS_SWIDTH-BOOT_LOGO_W)/2 + ((NDS_SHEIGHT-BOOT_LOGO_H)/2) * NDS_SWIDTH)
+  mov r2, $NDS_SWIDTH
+  bl draw_boot_logo
 
   @ In NDS mode, we only need the actual payload (includes DLDI).
   @ Only the base ASCII font is ever used (on error)

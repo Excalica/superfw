@@ -351,6 +351,7 @@ static struct {
     struct {
       char fn[MAX_FN_LEN];                // FW file to load and flash
       bool issfw;                         // The firmware is a superFW image.
+      bool satoru;                        // It is a Satoru Edition image.
       uint32_t superfw_ver;               // Reported FW version.
       uint32_t fw_size;                   // Size in bytes reported by stat.
       unsigned curr_state;                // Flashing FSM state.
@@ -1038,6 +1039,7 @@ NOINLINE static void browser_open(const char *fn, uint32_t fs) {
           spop.alert_msg = msgs[lang_id][MSG_FWUP_BADHD];
         else {
           spop.p.update.issfw = check_superfw(tmp, &spop.p.update.superfw_ver);
+          spop.p.update.satoru = check_satoru_edition(tmp);
           spop.p.update.fw_size = fs;
           spop.p.update.curr_state = FlashingReady;
           spop.pop_num = POPUP_FWFLASH;
@@ -1465,8 +1467,9 @@ void render_fw_flash_popup(volatile uint8_t *frame) {
 
   draw_box_outline(frame, 16, 224, 64, 92, FG_COLOR);
   if (spop.p.update.issfw) {
-    char tmp[32];
-    npf_snprintf(tmp, sizeof(tmp), "SuperFW (ver %lu.%lu)",
+    char tmp[48];
+    npf_snprintf(tmp, sizeof(tmp), spop.p.update.satoru ? "SuperFW %lu.%lu - Satoru Edition" :
+                                                          "SuperFW (ver %lu.%lu)",
                  spop.p.update.superfw_ver >> 16,
                  spop.p.update.superfw_ver & 0xFFFF);
     draw_central_text(tmp, frame, 120, 70);
@@ -1991,9 +1994,10 @@ void render_info(volatile uint8_t *frame) {
   switch (smenu.info.selector) {
   case 0:
     draw_central_text("by davidgf", frame, 120, 70);
-    npf_snprintf(tmp, sizeof(tmp), "Version %lu.%lu (%08lx)", vmaj, vmin, gitver);
+    npf_snprintf(tmp, sizeof(tmp), "Version %lu.%lu" VERSION_EDITION, vmaj, vmin);
     draw_central_text(tmp, frame, 120, 95);
-    draw_central_text(FW_FLAVOUR " variant", frame, 120, 114);
+    npf_snprintf(tmp, sizeof(tmp), FW_FLAVOUR " variant (%08lx)", gitver);
+    draw_central_text(tmp, frame, 120, 114);
     break;
   case 1:
     draw_central_text("Flash info", frame, 120, 70);

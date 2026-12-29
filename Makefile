@@ -30,6 +30,7 @@ else ifeq ($(BOARD),chis)
   GLOBAL_DEFINES += -DSUPPORT_NORGAMES -DSUPERCHIS_IO -DFONTS_EXT -DCOMPRESS_FONTS -DBUNDLE_SATORU
   BUNDLE_GBC_EMULATOR = emu/satoru_v2.0_superchis.gba.comp
   BUNDLE_OTHER_EMULATORS = 1
+  VERSION_EDITION = " - Satoru Edition"
   # Can't be over 2MiB (hardlimit)
   MAXFSIZE = 2048
   FWFLAVOUR = "Chis"
@@ -38,6 +39,8 @@ else
 endif
 
 FWBINFILES=firmware.ewram.gba res/patches.db res/fonts.pack
+
+VERSION_EDITION ?= ""
 
 ifeq ($(ENABLE_DISK_LOGGING),1)
   PAYLOADFLAGS += -DENABLE_DISK_LOGGING
@@ -78,7 +81,7 @@ CFLAGS=-O2 -ggdb \
        -DFW_MAX_SIZE_KB=$(MAXFSIZE) -DFW_FLAVOUR="\"$(FWFLAVOUR)\"" \
        -DSC_FAST_ROM_MIRROR="use_fast_mirror()" \
        -DSD_PREERASE_BLOCKS_WRITE \
-       -DVERSION_WORD="$(VERSION_WORD)" \
+       -DVERSION_WORD="$(VERSION_WORD)" -DVERSION_EDITION='$(VERSION_EDITION)' \
        -DVERSION_SLUG_WORD="0x$(VERSION_SLUG_WORD)" \
        -Wall -Isrc -I. -mthumb -flto -flto-partition=none
 

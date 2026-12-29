@@ -436,7 +436,7 @@ typedef struct {
   uint32_t fw_size;
   uint8_t  hw_variant[4];
   uint8_t  fw_variant[4];
-  uint8_t  pad[8];
+  char     edition[8];       // Edition name (zero in the original firmware)
   uint8_t  checksum[16];     // Truncated sha256 checksum
   uint8_t  magic[16];        // SUPERFW~DAVIDGF
 } t_superfw_header;
@@ -450,6 +450,12 @@ bool check_superfw(const uint8_t *h, uint32_t *ver) {
   if (ver)
     *ver = header->version;
   return true;
+}
+
+// Tells our own images apart from the original ones (they share version numbers)
+bool check_satoru_edition(const uint8_t *h) {
+  const t_superfw_header *header = (t_superfw_header*)h;
+  return !memcmp(header->edition, "SATORU", 7);
 }
 
 bool validate_superfw_variant(const uint8_t *fw) {
