@@ -760,7 +760,7 @@ static void prepare_gba_cheats(const char *gcode, uint8_t ver, t_load_gba_lcfg *
 
 static void prepare_gba_settings(t_load_gba_lcfg *data, bool uses_dsaving, uint32_t rtcts, bool game_no_save) {
   // Calculate the .sav file name, and check its existance.
-  data->savefile_found = check_file_exists(data->savefn);
+  data->savefile_found = find_save_file(data->savefn);
   if (data->savefile_found)
     WRITE_LOG("Savefile found at '%s'", data->savefn);
   else

@@ -99,6 +99,13 @@ void init_sdcard_and_mount() {
 }
 
 void check_pending_saves() {
+  // If the power failed while writing a save file, finish that first.
+  if (!finish_save_journal()) {
+    display_info_msg("Failed to write savegame to SD!");
+    wait_ms(4000);
+    display_info_clear();
+  }
+
   // Check if there's a pending save in the SRAM, and dump it.
   // TODO: add some key combo to skip this?
   if (FR_OK == f_stat(PENDING_SAVE_FILEPATH, NULL)) {

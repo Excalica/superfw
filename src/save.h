@@ -44,13 +44,19 @@ bool load_save_sram(const char *savefn);
 // Clears a save file on disk
 bool wipe_sav_file(const char *fn);
 
+// Checks whether a save file exists (or can be recovered)
+bool find_save_file(const char *savefn);
+
+// Finishes writing a save file, if the power failed
+bool finish_save_journal();
+
 // Writes SRAM to disk
 bool write_save_sram(const char *fn);
 
 // Writes an SRAM file to disk, maintaining backups and whatnot.
 bool write_save_sram_rotate(const char *templ_fn, unsigned max_backups);
 
-// Write a .sav file to disk, using a temp file and a rename.
+// Writes an SRAM file to disk, without any backups.
 bool write_save_sram_safe_overwrite(const char *templ_fn);
 
 // Writes a save game from SRAM using a pending file sentinel as input.

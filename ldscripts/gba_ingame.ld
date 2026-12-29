@@ -74,6 +74,14 @@ SECTIONS
     {
     } > IWRAM AT > EWRAM
 
+    /* Stack unwinding info (some libgcc functions have it). It is not used, and it would end
+     * up between the EWRAM and the IWRAM data. */
+    /DISCARD/ :
+    {
+        *(.ARM.exidx*)
+        *(.ARM.extab*)
+    }
+
     /* Whole binary size */
     __BINARY_SIZE__ = LOADADDR(.end) - (__BINARY_START__);
 
@@ -82,6 +90,8 @@ SECTIONS
     __IWRAM_SIZE__ = __IWRAM_END__ - __IWRAM_START__;
 }
 
+/* The menu assumes this when it copies itself */
+ASSERT(LOADADDR(.iwram) == __EWRAM_END__, "IWRAM data should be right after the EWRAM data")
 ASSERT(ingame_menu             == 0x02000000, "ingame_menu should be at address 0x02000000")
 ASSERT(igm_trampoline_nocheats == 0x02000020, "igm_trampoline_nocheats should be at address 0x02000020")
 ASSERT(igm_trampoline_cheats   == 0x02000030, "igm_trampoline_nocheats should be at address 0x02000030")

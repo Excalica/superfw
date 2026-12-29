@@ -44,6 +44,8 @@
 #define FLASHBACKUP_FILEPTRN      "/.superfw/flash_backup-%02x%02x%02x%02x.bin"
 
 #define PENDING_SAVE_FILEPATH     "/.superfw/pending-save.txt"
+#define SAVE_JOURNAL_FILEPATH     "/.superfw/save-journal.tmp"
+#define SAVE_JOURNAL_MAGIC        0x4C4E524A      // "JRNL"
 #define PENDING_SRAM_TEST         "/.superfw/pending-sram-test.txt"
 
 #endif

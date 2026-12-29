@@ -117,31 +117,24 @@ bool wipe_sav_file(const char *fn) {
   return f_close(&fd) == FR_OK;
 }
 
-bool write_save_sram(const char *fn) {
-  FIL fd;
-  FRESULT res = f_open(&fd, fn, FA_WRITE | FA_CREATE_ALWAYS);
-  if (res != FR_OK)
-    return false;
-
-  for (unsigned i = 0; i < SRAM_CHIP_SIZE; i += 1024) {
-    UINT wrbytes = 0;
+// Writes the first "size" bytes of the SRAM to an open file.
+static bool write_sram(FIL *fd, unsigned size) {
+  bool ok = true;
+  for (unsigned i = 0; i < size && ok; i += 1024) {
     uint8_t tmpbuf[1024];
-    // Read SRAM using byte access
-    volatile uint8_t *sram_ptr = &SRAM_BASE_U8[i % SRAM_BANK_SIZE];
-    unsigned bank = i / SRAM_BANK_SIZE;
-    SRAM_MAP_BANK(bank);
-    for (unsigned j = 0; j < 1024; j++)
-      tmpbuf[j] = sram_ptr[j];
-    set_supercard_mode(MAPPED_SDRAM, true, true);
-
-    res = f_write(&fd, tmpbuf, sizeof(tmpbuf), &wrbytes);
-    if (res != FR_OK || wrbytes != sizeof(tmpbuf)) {
-      f_close(&fd);
-      return false;
-    }
+    UINT wrbytes;
+    const unsigned towrite = MIN(sizeof(tmpbuf), size - i);
+    read_sram_buffer(tmpbuf, i, towrite);
+    ok = FR_OK == f_write(fd, tmpbuf, towrite, &wrbytes) && wrbytes == towrite;
   }
+  return ok;
+}
 
-  return f_close(&fd) == FR_OK;
+bool write_save_sram(const char *fn) {
+  char savetmpl[MAX_FN_LEN];
+  strcpy(savetmpl, fn);
+  replace_extension(savetmpl, "");
+  return write_save_sram_rotate(savetmpl, 0);
 }
 
 bool compare_save_sram(const char *fn) {
@@ -176,70 +169,190 @@ bool compare_save_sram(const char *fn) {
   return !mism;
 }
 
-// Performs file rotation. Assumes that a ".tmp.sav" file exists.
-// - Unlink (N_backup+1) if present
-// - Rename i to i+1
-// - Rename .sav to .1.sav
-// - Rename .tmp.sav to .sav
-// - Unlink i-(N+1) if present
-bool rotate_savefile(const char *templ_fn, unsigned max_backups) {
-  char tmpfn[MAX_FN_LEN], dstfn[MAX_FN_LEN];
-
-  WRITE_LOG("Rotating save file '%s' (#backups: %d)", templ_fn, max_backups);
-
-  // Backup renaming, f_rename doesn't like existing dest files tho.
-  npf_snprintf(tmpfn, sizeof(tmpfn), "%s.%u.sav", templ_fn, max_backups+1);
-  f_unlink(tmpfn);
-
-  for (unsigned i = max_backups; i >= 1; i--) {
-    npf_snprintf(dstfn, sizeof(dstfn), "%s.%u.sav", templ_fn, i+1);
-    npf_snprintf(tmpfn, sizeof(tmpfn), "%s.%u.sav", templ_fn, i);
-    f_rename(tmpfn, dstfn);
-  }
-
-  // Rename the .sav to .1.sav
-  npf_snprintf(dstfn, sizeof(dstfn), "%s.1.sav", templ_fn);
-  npf_snprintf(tmpfn, sizeof(tmpfn), "%s.sav", templ_fn);
-  f_rename(tmpfn, dstfn);
-
-  // Rename the .tmp.sav file to .sav
-  npf_snprintf(dstfn, sizeof(dstfn), "%s.sav", templ_fn);
-  npf_snprintf(tmpfn, sizeof(tmpfn), "%s.tmp.sav", templ_fn);
-  f_rename(tmpfn, dstfn);
-
-  // Attempt to remove any overflowing backup file.
-  npf_snprintf(tmpfn, sizeof(tmpfn), "%s.%u.sav", templ_fn, max_backups+1);
-  f_unlink(tmpfn);
-
-  return true;
+// Removes the read-only attribute of a save file (if set), so that it can be overwritten.
+static void make_writable(const char *fn) {
+  FILINFO info;
+  if (FR_OK == f_stat(fn, &info) && (info.fattrib & AM_RDO))
+    f_chmod(fn, 0, AM_RDO);
 }
 
-// Performs a write to SD and rotates (renames) files as backup goes (see above).
-bool write_save_sram_rotate(const char *templ_fn, unsigned max_backups) {
-  char tmpfn[MAX_FN_LEN];
-  strcpy(tmpfn, templ_fn);
-  strcat(tmpfn, ".tmp.sav");
-  if (!write_save_sram(tmpfn))
+// Checks for a file with some data (it's empty if the power failed while creating it).
+static bool check_file_data(const char *fn) {
+  FILINFO info;
+  return FR_OK == f_stat(fn, &info) && info.fsize;
+}
+
+// Opens a file to overwrite it in place: an existing file keeps its clusters, so neither the
+// filesystem nor any other file can get damaged if the power fails. The missing space (if any)
+// is allocated beforehand, a file is left as it was if it does not fit in the card.
+static bool open_overwrite(FIL *fd, const char *fn, FSIZE_t size) {
+  if (FR_OK != f_open(fd, fn, FA_READ | FA_WRITE | FA_OPEN_ALWAYS))
     return false;
 
-  return rotate_savefile(templ_fn, max_backups);
+  const FSIZE_t osize = f_size(fd);
+  if (FR_OK == f_lseek(fd, MAX(size, osize)) && f_tell(fd) >= size && FR_OK == f_lseek(fd, 0))
+    return true;
+
+  f_lseek(fd, osize);
+  f_truncate(fd);
+  f_close(fd);
+  if (!osize)
+    f_unlink(fn);
+  return false;
+}
+
+// Copies some data between two open files.
+static bool copy_data(FIL *fsrc, FIL *fdst, unsigned size) {
+  bool ok = true;
+  for (unsigned i = 0; i < size && ok; i += 1024) {
+    uint8_t buffer[1024];
+    UINT rdbytes, wrbytes;
+    const unsigned tocopy = MIN(sizeof(buffer), size - i);
+    ok = FR_OK == f_read(fsrc, buffer, tocopy, &rdbytes) && rdbytes == tocopy &&
+         FR_OK == f_write(fdst, buffer, tocopy, &wrbytes) && wrbytes == tocopy;
+  }
+  return ok;
+}
+
+// Overwrites (or creates) a file with a copy of another one.
+static bool copy_file(const char *srcfn, const char *dstfn) {
+  FIL fsrc, fdst;
+  if (FR_OK != f_open(&fsrc, srcfn, FA_READ))
+    return false;
+
+  bool ok = open_overwrite(&fdst, dstfn, f_size(&fsrc));
+  if (ok) {
+    ok = copy_data(&fsrc, &fdst, f_size(&fsrc)) && FR_OK == f_truncate(&fdst);
+    ok = FR_OK == f_close(&fdst) && ok;
+  }
+
+  f_close(&fsrc);
+  return ok;
+}
+
+// Makes a backup: copies .sav to .1.sav, or .1.sav to .2.sav (and so on). These are copies since
+// a power failure during a rename can leave two files that share the same clusters.
+static bool backup_savefile(const char *templ_fn, unsigned num) {
+  char srcfn[MAX_FN_LEN], dstfn[MAX_FN_LEN];
+
+  WRITE_LOG("Making backup #%d of save file '%s'", num, templ_fn);
+
+  npf_snprintf(dstfn, sizeof(dstfn), "%s.%u.sav", templ_fn, num);
+  if (num > 1)
+    npf_snprintf(srcfn, sizeof(srcfn), "%s.%u.sav", templ_fn, num - 1);
+  else
+    npf_snprintf(srcfn, sizeof(srcfn), "%s.sav", templ_fn);
+
+  return !check_file_data(srcfn) || copy_file(srcfn, dstfn);
+}
+
+// Save files are overwritten in place. The new data goes to a journal file first, so there is a
+// complete save in the card all the time: if the power fails the next boot takes it from there.
+// The journal is never deleted. Its header is a single sector, that tells if it is in use.
+typedef struct {
+  uint32_t magic;
+  uint32_t size;                // Size of the save (it comes after this header)
+  uint32_t backups;             // Number of backups left to do
+  char templ_fn[MAX_FN_LEN];    // File to write, without .sav
+  uint32_t padding[60];
+  uint32_t magic_end;           // Discard the header if just half of it was written
+} t_save_journal;
+
+_Static_assert (sizeof(t_save_journal) == 512, "t_save_journal must be a sector");
+
+static bool write_journal_header(FIL *fd, const t_save_journal *hdr) {
+  UINT wrbytes;
+  return FR_OK == f_lseek(fd, 0) &&
+         FR_OK == f_write(fd, hdr, sizeof(*hdr), &wrbytes) && wrbytes == sizeof(*hdr) &&
+         FR_OK == f_sync(fd);
+}
+
+// Writes the first "size" bytes of the SRAM to the journal.
+static bool write_journal(const char *templ_fn, unsigned size, unsigned backups) {
+  FIL fd;
+  t_save_journal hdr;
+
+  finish_save_journal();     // It's not in use, unless some error happened.
+  f_mkdir(SUPERFW_DIR);
+  if (!open_overwrite(&fd, SAVE_JOURNAL_FILEPATH, sizeof(hdr) + SRAM_CHIP_SIZE))
+    return false;
+
+  // Write an empty header, and a valid one once all the data is there.
+  memset(&hdr, 0, sizeof(hdr));
+  bool ok = write_journal_header(&fd, &hdr) && write_sram(&fd, size);
+  if (ok) {
+    hdr.magic = hdr.magic_end = SAVE_JOURNAL_MAGIC;
+    hdr.size = size;
+    hdr.backups = backups;
+    strcpy(hdr.templ_fn, templ_fn);
+    ok = write_journal_header(&fd, &hdr);
+  }
+
+  return FR_OK == f_close(&fd) && ok;
+}
+
+// Writes the save file using the journal (if it's in use), after making the backups.
+bool finish_save_journal() {
+  FIL fd, fsave;
+  UINT rdbytes;
+  t_save_journal hdr;
+  char savefn[MAX_FN_LEN];
+
+  if (FR_OK != f_open(&fd, SAVE_JOURNAL_FILEPATH, FA_READ | FA_WRITE))
+    return true;
+
+  if (FR_OK != f_read(&fd, &hdr, sizeof(hdr), &rdbytes) || rdbytes != sizeof(hdr) ||
+      hdr.magic != SAVE_JOURNAL_MAGIC || hdr.magic_end != SAVE_JOURNAL_MAGIC) {
+    f_close(&fd);
+    return true;
+  }
+
+  // Make the backups, the oldest one first. Only the last one (a copy of the current save) counts
+  // as an error, the older ones might not fit in the card.
+  bool backup_ok = true;
+  while (hdr.backups) {
+    backup_ok = backup_savefile(hdr.templ_fn, hdr.backups--);
+    write_journal_header(&fd, &hdr);
+  }
+
+  // Now overwrite the save. The journal remains in use if there is any error.
+  npf_snprintf(savefn, sizeof(savefn), "%s.sav", hdr.templ_fn);
+  create_basepath(savefn);
+  make_writable(savefn);
+  bool ok = open_overwrite(&fsave, savefn, hdr.size);
+  if (ok) {
+    ok = FR_OK == f_lseek(&fd, sizeof(hdr)) && copy_data(&fd, &fsave, hdr.size);
+    ok = FR_OK == f_close(&fsave) && ok;
+  }
+
+  if (ok) {
+    memset(&hdr, 0, sizeof(hdr));
+    ok = write_journal_header(&fd, &hdr);
+  }
+
+  f_close(&fd);
+  return ok && backup_ok;
+}
+
+// Checks whether a save file exists. Older versions could leave just a ".tmp.sav" file if the
+// power failed, use a copy of it in that case.
+bool find_save_file(const char *savefn) {
+  char tmpfn[MAX_FN_LEN + 4];
+  strcpy(tmpfn, savefn);
+  replace_extension(tmpfn, ".tmp.sav");
+
+  finish_save_journal();     // It's not in use, unless some error happened.
+  return check_file_data(savefn) || (check_file_data(tmpfn) && copy_file(tmpfn, savefn));
+}
+
+// Writes the SRAM to the save file, after making as many backups as requested.
+// No other file is ever renamed, deleted nor overwritten.
+bool write_save_sram_rotate(const char *templ_fn, unsigned max_backups) {
+  return write_journal(templ_fn, SRAM_CHIP_SIZE, max_backups) && finish_save_journal();
 }
 
 bool write_save_sram_safe_overwrite(const char *templ_fn) {
-  char tmpfn[MAX_FN_LEN], finalfn[MAX_FN_LEN];
-  strcpy(tmpfn, templ_fn);
-  strcat(tmpfn, ".tmp.sav");
-  if (!write_save_sram(tmpfn))
-    return false;
-
-  strcpy(finalfn, templ_fn);
-  strcat(finalfn, ".sav");
-
-  // No way to do this atomic/safe, this is the closest probably :P
-  f_unlink(finalfn);
-  f_rename(tmpfn, finalfn);
-
-  return true;
+  return write_save_sram_rotate(templ_fn, 0);
 }
 
 // Writes a save game from SRAM using a pending file sentinel as input.
@@ -367,67 +480,33 @@ bool file_is_contiguous(const char *fn, LBA_t *lba) {
   return iscont;
 }
 
-// Creates a copy, or an empty FF file (contiguous)
-bool copy_save_contiguous_file(const char *fn, const char *dest, unsigned size) {
+// Checks whether a save file can be created again. The journal might not exist yet, and if the power
+// fails the clusters of both the old and the new file are lost, but the next boot needs some.
+static bool check_free_space() {
+  FATFS *fs;
+  DWORD free_clusters;
+  if (FR_OK != f_getfree("", &free_clusters, &fs))
+    return false;
+
+  return free_clusters >= 4 * ((SRAM_CHIP_SIZE / 512 + fs->csize - 1) / fs->csize);
+}
+
+// Writes the SRAM to a new contiguous file, that replaces any existing one.
+static bool write_save_sram_contiguous(const char *fn, unsigned size) {
   // Ensure the out path exists, create it!
-  create_basepath(dest);
+  create_basepath(fn);
+  make_writable(fn);
 
-  FIL foutput;
-  if (FR_OK != f_open(&foutput, dest, FA_WRITE | FA_CREATE_ALWAYS))
+  FIL fd;
+  if (FR_OK != f_open(&fd, fn, FA_WRITE | FA_CREATE_ALWAYS))
     return false;
 
-  if (FR_OK != f_expand(&foutput, size, 1)) {
-    f_close(&foutput);
-    return false;
-  }
+  const bool ok = FR_OK == f_expand(&fd, size, 1) && write_sram(&fd, size);
+  if (FR_OK == f_close(&fd) && ok)
+    return true;
 
-  uint8_t buffer[1024*2];
-  if (fn) {
-    // File copy, block by block. Pad to "size" with ones.
-    FIL finput;
-    if (FR_OK != f_open(&finput, fn, FA_READ))
-      return false;
-
-    for (unsigned i = 0; i < size; i += sizeof(buffer)) {
-      UINT rdbytes;
-      unsigned toread = MIN(sizeof(buffer), size - i);
-      if (FR_OK != f_read(&finput, buffer, toread, &rdbytes)) {
-        f_close(&foutput);
-        f_close(&finput);
-        return false;
-      }
-
-      // Pad or clear the buffer if the input file wasn't enough!
-      if (rdbytes < sizeof(buffer))
-        memset(&buffer[rdbytes], 0xFF, sizeof(buffer) - rdbytes);
-
-      UINT wrbytes;
-      unsigned towrite = MIN(sizeof(buffer), size - i);
-      if (FR_OK != f_write(&foutput, buffer, towrite, &wrbytes) || wrbytes != towrite) {
-        f_close(&foutput);
-        f_close(&finput);
-        return false;
-      }
-    }
-
-    f_close(&foutput);
-    f_close(&finput);
-  } else {
-    // Just write some empty data!
-    memset(buffer, 0xFF, sizeof(buffer));
-
-    for (unsigned i = 0; i < size; i += sizeof(buffer)) {
-      UINT wrbytes;
-      unsigned towrite = MIN(sizeof(buffer), size - i);
-      if (FR_OK != f_write(&foutput, buffer, towrite, &wrbytes) || wrbytes != towrite) {
-        f_close(&foutput);
-        return false;
-      }
-    }
-    f_close(&foutput);
-  }
-
-  return true;
+  f_unlink(fn);
+  return false;
 }
 
 NOINLINE
@@ -480,27 +559,36 @@ unsigned prepare_savegame(t_sram_load_policy loadp, t_sram_save_policy savep, En
 
     unsigned ssize = savetype_size(stype);
     dsinfo->save_size = ssize;
-    // Proceed to perform a backup of the save file if necessary. We rewrite the save
-    // in any case. That way we can do backup rotation, and we guarantee it's contiguous.
-    // If backups are disabled and the file was already contiguous, we do some unnecessary work.
 
-    char tmpfilen[MAX_FN_LEN];
-    strcpy(tmpfilen, savefn);
-    replace_extension(tmpfilen, ".tmp.sav");
+    // Proceed to perform a backup of the save file if necessary.
+    char savetmpl[MAX_FN_LEN];
+    strcpy(savetmpl, savefn);
+    replace_extension(savetmpl, "");
+    bool backup_ok = true;
+    for (unsigned i = backup_sram_default; i >= 1; i--)
+      backup_ok = backup_savefile(savetmpl, i);
+    if (!backup_ok)
+      return ERR_SAVE_CANTWRITE;
 
-    if (loadp == SaveLoadReset) {
-      if (!copy_save_contiguous_file(NULL, tmpfilen, ssize))
+    // The save file must be contiguous (and big enough). Nothing is written if it already is,
+    // otherwise create it again.
+    FILINFO info;
+    const bool found = loadp == SaveLoadSav && FR_OK == f_stat(savefn, &info);
+    if (!found || info.fsize < ssize || !file_is_contiguous(savefn, NULL)) {
+      erase_sram();
+      if (loadp == SaveLoadSav && !load_save_sram(savefn))
+        return ERR_SAVE_BADSAVE;
+
+      // Use the journal if there is some data to keep. It also puts the file back if there is not
+      // enough contiguous space.
+      const unsigned nsize = found ? MAX(ssize, MIN(info.fsize, SRAM_CHIP_SIZE)) : ssize;
+      if (found && (!check_free_space() || !write_journal(savetmpl, nsize, 0)))
         return ERR_SAVE_CANTWRITE;
-    } else {
-      if (!copy_save_contiguous_file(savefn, tmpfilen, ssize))
+
+      const bool ok = write_save_sram_contiguous(savefn, nsize);
+      if (!finish_save_journal() || !ok)
         return ERR_SAVE_CANTWRITE;
     }
-
-    // Proceed to rotate (if at all) the backup.
-    strcpy(tmpfilen, savefn);
-    replace_extension(tmpfilen, "");
-    if (!rotate_savefile(tmpfilen, backup_sram_default))
-      return ERR_SAVE_CANTWRITE;
 
     // Clear SRAM (since config bits are also stored there)
     erase_sram();
