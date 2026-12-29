@@ -28,7 +28,7 @@ else ifeq ($(BOARD),sd)
   FWFLAVOUR = "SD"
 else ifeq ($(BOARD),chis)
   GLOBAL_DEFINES += -DSUPPORT_NORGAMES -DSUPERCHIS_IO -DFONTS_EXT -DCOMPRESS_FONTS -DBUNDLE_SATORU
-  BUNDLE_GBC_EMULATOR = emu/satoru_v2.0_superchis.gba.comp
+  BUNDLE_GBC_EMULATOR = emu/satoru_v2.0a_superchis.gba.comp
   BUNDLE_OTHER_EMULATORS = 1
   VERSION_EDITION = " - Satoru Edition"
   # Can't be over 2MiB (hardlimit)

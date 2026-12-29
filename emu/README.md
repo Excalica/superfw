@@ -3,8 +3,8 @@ Goombacolor was downloaded as a binary from
 https://github.com/EvilJagaGenius/jagoombacolor/releases/tag/v0.5
 
 Satoru (used by the Chis build) was downloaded as a binary from
-https://github.com/Excalica/Satoru/releases/tag/v2.0
-(satoru_v2.0_superchis.gba, SHA-1 9c585c48600c1676a260d7ae504579404487e9ae)
+https://github.com/Excalica/Satoru/releases/tag/v2.0a
+(satoru_v2.0a_superchis.gba, SHA-1 f463a9e35c399c6a9ffe983e0069a2509faf32b2)
 Check its README for credits and license details.
 
 PocketNES was downloaded as a binary from
