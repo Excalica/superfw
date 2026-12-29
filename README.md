@@ -116,6 +116,12 @@ time. If the power fails in between, the next boot finishes the job. No other
 save file is modified. Backups (GAME.1.sav and so on) are only made if they are
 enabled or requested in the in-game menu.
 
+If the battery is dead the SRAM might be empty by the next boot. The bundled
+Satoru does not use all of the SRAM, so SuperFW can detect this for GB/GBC games:
+the save file is not overwritten, the contents of the SRAM are written to
+.superfw/sram-rejected.sav instead. There is no such protection for the other
+emulators, nor for GBA games (use Direct-Saving mode whenever it is possible).
+
 When using the in-game menu, you might enter the menu and select any of the
 saving options, which will write the save to the SD card. This is a good
 way to save your games if you prefer to manually handle save files (ie.
@@ -139,6 +145,7 @@ The following files are usually created:
  - .superfw/recent.txt: Recently played ROMs, in order.
  - .superfw/pending-save.txt: SRAM save information (temp file).
  - .superfw/save-journal.tmp: Copy of the save being written (temp file).
+ - .superfw/sram-rejected.sav: SRAM contents that were not written to any save.
  - .superfw/pending-sram-test.txt: SRAM test flag (temp file).
 
 Other noteworthy paths:

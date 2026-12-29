@@ -137,14 +137,15 @@ bool write_save_sram(const char *fn) {
   return write_save_sram_rotate(savetmpl, 0);
 }
 
-bool compare_save_sram(const char *fn) {
+// Compares the first "size" bytes of the SRAM to a save file.
+bool compare_save_sram(const char *fn, unsigned size) {
   FIL fd;
   FRESULT res = f_open(&fd, fn, FA_READ);
   if (res != FR_OK)
     return false;
 
   bool mism = false;
-  for (unsigned i = 0; i < SRAM_CHIP_SIZE && !mism; i += 1024) {
+  for (unsigned i = 0; i < size && !mism; i += 1024) {
     UINT rdbytes = 0;
     uint8_t tmpbuf[1024];
     res = f_read(&fd, tmpbuf, sizeof(tmpbuf), &rdbytes);
@@ -157,7 +158,7 @@ bool compare_save_sram(const char *fn) {
     volatile uint8_t *sram_ptr = &SRAM_BASE_U8[i % SRAM_BANK_SIZE];
     unsigned bank = i / SRAM_BANK_SIZE;
     SRAM_MAP_BANK(bank);
-    for (unsigned j = 0; j < 1024; j++)
+    for (unsigned j = 0; j < 1024 && i + j < size; j++)
       if (tmpbuf[j] != sram_ptr[j])
         mism = true;
     set_supercard_mode(MAPPED_SDRAM, true, true);
@@ -355,6 +356,73 @@ bool write_save_sram_safe_overwrite(const char *templ_fn) {
   return write_save_sram_rotate(templ_fn, 0);
 }
 
+// The SRAM loses its data if the battery is dead, and the next boot would overwrite a good save with
+// garbage. Satoru only uses the lower half of the SRAM, so there is room for a mark at the end of the
+// upper half. It is placed before the game starts: if it is gone, so is the save.
+#define SRAM_MARK_SIZE      16
+#define SRAM_MARK_OFFSET    (SRAM_CHIP_SIZE - SRAM_MARK_SIZE)
+static const uint8_t sram_mark[SRAM_MARK_SIZE] = "SuperFW SRAM OK";
+
+static bool sram_equals(unsigned offset, const uint8_t *data) {
+  uint8_t tmp[SRAM_MARK_SIZE];
+  read_sram_buffer(tmp, offset, sizeof(tmp));
+  return !memcmp(tmp, data, sizeof(tmp));
+}
+
+// Places the mark, unless this cart has no upper half (it would be a mirror of the lower one).
+static bool place_sram_mark() {
+  const unsigned mirror_offset = SRAM_MARK_OFFSET - SRAM_BANK_SIZE;
+  uint8_t low[SRAM_MARK_SIZE], high[SRAM_MARK_SIZE];
+  read_sram_buffer(low, mirror_offset, sizeof(low));
+  read_sram_buffer(high, SRAM_MARK_OFFSET, sizeof(high));
+  write_sram_buffer(sram_mark, SRAM_MARK_OFFSET, sizeof(sram_mark));
+
+  if (sram_equals(mirror_offset, low) && sram_equals(SRAM_MARK_OFFSET, sram_mark))
+    return true;
+
+  write_sram_buffer(high, SRAM_MARK_OFFSET, sizeof(high));
+  return false;
+}
+
+// Checks whether the SRAM still has the data of the last game. Should the mark be gone for any other
+// reason, the magic number of the Goomba/Satoru saves is good enough (MBC30 games do not have it).
+static bool check_sram_data() {
+  uint32_t magic;
+  read_sram_buffer((uint8_t*)&magic, 0, sizeof(magic));
+  return sram_equals(SRAM_MARK_OFFSET, sram_mark) || (magic & ~1U) == 0x57A731D8;
+}
+
+// Keeps the contents of the SRAM in a file of its own (it is not an error if that is not possible).
+static void write_rejected_sram() {
+  FIL fd;
+  if (open_overwrite(&fd, REJECTED_SRAM_FILEPATH, SRAM_CHIP_SIZE)) {
+    write_sram(&fd, SRAM_CHIP_SIZE);
+    f_close(&fd);
+  }
+}
+
+// The mark is not part of the save: these get and restore the contents of the save file at its place.
+static void read_save_tail(const char *fn, uint8_t *tail) {
+  FIL fd;
+  UINT rdbytes;
+  memset(tail, 0xFF, SRAM_MARK_SIZE);
+  if (FR_OK == f_open(&fd, fn, FA_READ)) {
+    if (FR_OK == f_lseek(&fd, SRAM_MARK_OFFSET))
+      f_read(&fd, tail, SRAM_MARK_SIZE, &rdbytes);
+    f_close(&fd);
+  }
+}
+
+static void write_save_tail(const char *fn, const uint8_t *tail) {
+  FIL fd;
+  UINT wrbytes;
+  if (FR_OK == f_open(&fd, fn, FA_READ | FA_WRITE)) {
+    if (FR_OK == f_lseek(&fd, SRAM_MARK_OFFSET))
+      f_write(&fd, tail, SRAM_MARK_SIZE, &wrbytes);
+    f_close(&fd);
+  }
+}
+
 // Writes a save game from SRAM using a pending file sentinel as input.
 unsigned flush_pending_sram() {
   FIL fd;
@@ -380,9 +448,12 @@ unsigned flush_pending_sram() {
   // Extract the filename and options
   const char *savefn = content;
   const char *bkpn = NULL;
+  bool marked = false;
   for (unsigned i = strlen(content) + 1; i < l + 1; ) {
     if (!strncmp(&content[i], "backup_count=", 13))
       bkpn = &content[i + 13];
+    else if (!strcmp(&content[i], "check_sram=1"))
+      marked = true;
     i += strlen(&content[i]) + 1;
   }
 
@@ -395,15 +466,24 @@ unsigned flush_pending_sram() {
   if (savefn[0] != '/')
     return ERR_SAVE_FLUSH_NOSENTINEL;
 
-  // Check if the save file exists and contains the same data.
-  {
-    char tmpfn[MAX_FN_LEN];
-    strcpy(tmpfn, savefn);
-    strcat(tmpfn, ".sav");
-    // Do not write nor rotate backups if the SRAM did not change!
-    if (compare_save_sram(tmpfn))
-      return 0;
+  // Do not touch the save file if the SRAM lost its data.
+  if (marked && !check_sram_data()) {
+    WRITE_LOG("SRAM contents lost, save file '%s' not written", savefn);
+    write_rejected_sram();
+    return ERR_SAVE_FLUSH_SRAMLOST;
   }
+
+  char tmpfn[MAX_FN_LEN];
+  uint8_t tail[SRAM_MARK_SIZE];
+  strcpy(tmpfn, savefn);
+  strcat(tmpfn, ".sav");
+  if (marked)
+    read_save_tail(tmpfn, tail);
+
+  // Check if the save file exists and contains the same data.
+  // Do not write nor rotate backups if the SRAM did not change!
+  if (compare_save_sram(tmpfn, marked ? SRAM_MARK_OFFSET : SRAM_CHIP_SIZE))
+    return 0;
 
   // Create the base dir (since in some cases like /SAVES/ it won't exist).
   create_basepath(savefn);
@@ -412,7 +492,36 @@ unsigned flush_pending_sram() {
   if (!write_save_sram_rotate(savefn, backup_num))
     return ERR_SAVE_FLUSH_WRITEFAIL;
 
+  if (marked)
+    write_save_tail(tmpfn, tail);
+
   return 0;
+}
+
+static bool write_sentinel(const char *save_filename, unsigned backup_cnt, const char *options) {
+  // Create the directory (just in case it doesn't exist)
+  f_mkdir(SUPERFW_DIR);
+
+  // Write filename along with backup count.
+  char content[512];
+  npf_snprintf(content, sizeof(content), "%s\nbackup_count=%u%s", save_filename, backup_cnt, options);
+
+  FIL fd;
+  if (FR_OK != f_open(&fd, PENDING_SAVE_FILEPATH, FA_WRITE | FA_CREATE_ALWAYS))
+    return false;
+  UINT wrbytes;
+  FRESULT res = f_write(&fd, content, strlen(content), &wrbytes);
+  f_close(&fd);
+
+  return FR_OK == res && wrbytes == strlen(content);
+}
+
+// The mark is there before the sentinel file, that asks for it from the very beginning.
+bool program_checked_sram_dump(const char *savefn) {
+  char savetmpl[MAX_FN_LEN];
+  strcpy(savetmpl, savefn);
+  replace_extension(savetmpl, "");
+  return write_sentinel(savetmpl, backup_sram_default, place_sram_mark() ? "\ncheck_sram=1" : "");
 }
 
 // Writes/Clears a sentinel file to indicate that SRAM must be dumped and
@@ -425,24 +534,9 @@ bool program_sram_dump(const char *save_filename, unsigned backup_cnt) {
       if (FR_OK != f_unlink(PENDING_SAVE_FILEPATH))
         return false;
     }
-  } else {
-    // Create the directory (just in case it doesn't exist)
-    f_mkdir(SUPERFW_DIR);
-
-    // Write filename along with backup count.
-    char content[512];
-    npf_snprintf(content, sizeof(content), "%s\nbackup_count=%u", save_filename, backup_cnt);
-
-    FIL fd;
-    if (FR_OK != f_open(&fd, PENDING_SAVE_FILEPATH, FA_WRITE | FA_CREATE_ALWAYS))
-      return false;
-    UINT wrbytes;
-    FRESULT res = f_write(&fd, content, strlen(content), &wrbytes);
-    f_close(&fd);
-
-    return FR_OK == res && wrbytes == strlen(content);
+    return true;
   }
-  return true;
+  return write_sentinel(save_filename, backup_cnt, "");
 }
 
 // Erases the SRAM (using ones since it seems to be the most common mem type)

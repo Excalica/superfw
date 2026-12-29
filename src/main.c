@@ -112,10 +112,11 @@ void check_pending_saves() {
     display_info_msg("Writing previous savegame ...");
 
     unsigned ecode = flush_pending_sram();
-    if (ecode == ERR_SAVE_FLUSH_WRITEFAIL) {
+    if (ecode == ERR_SAVE_FLUSH_WRITEFAIL || ecode == ERR_SAVE_FLUSH_SRAMLOST) {
       // Display error messages briefly if any
       display_info_clear();
-      display_info_msg("Failed to write savegame to SD!");
+      display_info_msg(ecode == ERR_SAVE_FLUSH_SRAMLOST ? "Battery empty? Kept the SD save" :
+                                                          "Failed to write savegame to SD!");
       wait_ms(4000);
     }
 

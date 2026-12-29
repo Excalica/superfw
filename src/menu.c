@@ -979,17 +979,18 @@ void start_emu_game(const t_emu_loader *ldinfo, const char *fn, uint32_t fs) {
     if (check_file_exists(spop.p.load.l.savefn) || !check_file_exists(oldsavefn))
       oldsavefn[0] = 0;
   }
+  const char *loadfn = oldsavefn[0] ? oldsavefn : spop.p.load.l.savefn;
+  t_sram_load_policy lp = check_file_exists(loadfn) ? SaveLoadSav : SaveLoadReset;
   unsigned errsave;
-  if (oldsavefn[0]) {
-    // Program the save on reboot once the old save is in SRAM, not before.
-    errsave = prepare_sram_based_savegame(SaveLoadSav, SaveDisable, oldsavefn);
-    if (!errsave)
-      errsave = prepare_sram_based_savegame(SaveLoadDisable, SaveReboot, spop.p.load.l.savefn);
+  if (ldinfo->save_ext) {
+    // Program the save on reboot once the SRAM is ready, not before (it might be the old save).
+    // Satoru never uses the last bytes of the SRAM, so the next boot can check that it's not empty.
+    errsave = prepare_sram_based_savegame(lp, SaveDisable, loadfn);
+    if (!errsave && !program_checked_sram_dump(spop.p.load.l.savefn))
+      errsave = ERR_SAVE_CANTWRITE;
   }
-  else {
-    t_sram_load_policy lp = check_file_exists(spop.p.load.l.savefn) ? SaveLoadSav : SaveLoadReset;
-    errsave = prepare_sram_based_savegame(lp, SaveReboot, spop.p.load.l.savefn);
-  }
+  else
+    errsave = prepare_sram_based_savegame(lp, SaveReboot, loadfn);
   if (errsave) {
     unsigned errmsg = (errsave == ERR_SAVE_BADSAVE)   ? MSG_ERR_SAVERD :
                                                         MSG_ERR_SAVEWR;

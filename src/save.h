@@ -28,6 +28,7 @@
 #define ERR_SAVE_FLUSH_NOSENTINEL   1
 #define ERR_SAVE_FLUSH_WRITEFAIL    2
 #define ERR_SAVE_FLUSH_RENAME       3
+#define ERR_SAVE_FLUSH_SRAMLOST     4
 
 
 // Calculate save game name based on config.
@@ -65,6 +66,10 @@ unsigned flush_pending_sram();
 // Writes/Clears a sentinel file to indicate that SRAM must be dumped and
 // stored during the next boot, to preserve the current game save storage.
 bool program_sram_dump(const char *save_filename, unsigned backup_count);
+
+// Same (for a save file), but the next boot will store the SRAM only if it kept its data.
+// Just for games/emulators that never use the last bytes of the SRAM.
+bool program_checked_sram_dump(const char *savefn);
 
 // Erases the SRAM (using ones since it seems to be the most common mem type)
 void erase_sram();

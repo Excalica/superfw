@@ -46,6 +46,7 @@
 #define PENDING_SAVE_FILEPATH     "/.superfw/pending-save.txt"
 #define SAVE_JOURNAL_FILEPATH     "/.superfw/save-journal.tmp"
 #define SAVE_JOURNAL_MAGIC        0x4C4E524A      // "JRNL"
+#define REJECTED_SRAM_FILEPATH    "/.superfw/sram-rejected.sav"
 #define PENDING_SRAM_TEST         "/.superfw/pending-sram-test.txt"
 
 #endif
