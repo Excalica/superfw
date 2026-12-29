@@ -1768,16 +1768,21 @@ static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DEN
 				clst = get_fat(&dp->obj, dp->clust);		/* Get next cluster */
 				if (clst <= 1) return FR_INT_ERR;			/* Internal error */
 				if (clst == 0xFFFFFFFF) return FR_DISK_ERR;	/* Disk error */
+#if FF_FS_EXFAT
+				if (fs->fs_type == FS_EXFAT && dp->obj.sclust != 0 && ofs >= dp->obj.objsize) clst = fs->n_fatent;	/* The chain is longer than the sub-directory if the power failed while stretching it */
+#endif
 				if (clst >= fs->n_fatent) {					/* It reached end of dynamic table */
 #if !FF_FS_READONLY
 					if (!stretch) {								/* If no stretch, report EOT */
 						dp->sect = 0; return FR_NO_FILE;
 					}
-					clst = create_chain(&dp->obj, dp->clust);	/* Allocate a cluster */
+					/* On the FAT/FAT32 volume link the cluster once it is clean, so that a power failure does not leave garbage in the table */
+					clst = create_chain(&dp->obj, (FF_FS_EXFAT && fs->fs_type == FS_EXFAT) ? dp->clust : 0);	/* Allocate a cluster */
 					if (clst == 0) return FR_DENIED;			/* No free cluster */
 					if (clst == 1) return FR_INT_ERR;			/* Internal error */
 					if (clst == 0xFFFFFFFF) return FR_DISK_ERR;	/* Disk error */
 					if (dir_clear(fs, clst) != FR_OK) return FR_DISK_ERR;	/* Clean up the stretched table */
+					if (!(FF_FS_EXFAT && fs->fs_type == FS_EXFAT) && put_fat(fs, dp->clust, clst) != FR_OK) return FR_DISK_ERR;
 					if (FF_FS_EXFAT) dp->obj.stat |= 4;			/* exFAT: The directory has been stretched */
 #else
 					if (!stretch) dp->sect = 0;					/* (this line is to suppress compiler warning) */
@@ -2333,7 +2338,9 @@ static FRESULT dir_read (
 					if (res == FR_OK) {
 						dp->obj.attr = fs->dirbuf[XDIR_Attr] & AM_MASK;	/* Get attribute */
 					}
-					break;
+					if (res != FR_INT_ERR) break;
+					res = dir_sdi(dp, dp->blk_ofs);	/* Skip an invalid block (partially written due to a power failure), instead of failing for the whole directory */
+					if (res != FR_OK) break;
 				}
 			}
 		} else
