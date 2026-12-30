@@ -2879,8 +2879,12 @@ static void keypress_menu_recent(unsigned newkeys) {
         // stat() the file since we need the size, and validate that it exists!
         FILINFO info;
         FRESULT res = f_stat(e->fpath, &info);
-        if (res == FR_OK)
-          browser_open(e->fpath, info.fsize);
+        if (res == FR_OK) {
+          // Use a copy of the path: starting a game moves the entries of the list.
+          char path[MAX_FN_LEN];
+          strcpy(path, e->fpath);
+          browser_open(path, info.fsize);
+        }
         else
           spop.alert_msg = msgs[lang_id][MSG_ERR_READ];
       }
